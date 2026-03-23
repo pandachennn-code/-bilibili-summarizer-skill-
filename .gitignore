@@ -1,0 +1,28 @@
+# Temporary files
+*.tmp
+*.log
+/tmp/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Test outputs
+test_output/
+downloads/
+
+# OS
+.DS_Store
+Thumbs.db

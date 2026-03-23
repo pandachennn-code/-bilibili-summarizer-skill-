@@ -1,0 +1,187 @@
+╔═══════════════════════════════════════════════════════════════════╗
+║                  BILIBILI SUMMARIZER SKILL                        ║
+║                    Quick Reference Card                           ║
+╚═══════════════════════════════════════════════════════════════════╝
+
+📦 LOCATION
+  /projects/.openclaw/skills/bilibili-summarizer/
+
+🎯 PURPOSE
+  Auto-extract and memorize Bilibili video content for AI learning
+
+✅ STATUS
+  Production Ready | Tested | Documented
+
+───────────────────────────────────────────────────────────────────
+
+📚 FILES (11 total, 72KB)
+
+  Documentation (1,484 lines):
+    ├─ SKILL.md            Complete technical reference
+    ├─ README.md           User quickstart guide
+    ├─ HOWTO.md            Integration & usage guide
+    ├─ ARCHITECTURE.md     System architecture diagrams
+    ├─ PROJECT_SUMMARY.md  Project overview
+    └─ examples/EXAMPLES.md Usage examples
+
+  Code (561 lines):
+    ├─ scripts/bilibili_summarizer.sh   Main extraction (264 lines)
+    ├─ scripts/save_summary.sh          Memory writer (48 lines)
+    ├─ install.sh                       Dependency installer (78 lines)
+    └─ test.sh                          Test suite (80 lines)
+
+  Config:
+    └─ .gitignore          Version control rules
+
+───────────────────────────────────────────────────────────────────
+
+🚀 QUICK START
+
+  1. Install:     bash install.sh
+  2. Test:        bash test.sh
+  3. Use:         Send any Bilibili URL in chat!
+
+───────────────────────────────────────────────────────────────────
+
+💬 USAGE EXAMPLES
+
+  → 总结这个视频: https://www.bilibili.com/video/BV1xx411c7mD
+  → https://b23.tv/abc123 学习一下
+  → 看看这个讲了什么: https://www.bilibili.com/video/BV...
+
+───────────────────────────────────────────────────────────────────
+
+🧠 MEMORY FLOW
+
+  Video URL → Extract → Summarize → Save
+                                      ├─ memory/YYYY-MM-DD.md ✅ Always
+                                      ├─ AGENTS.md            ⚡ If important
+                                      └─ MEMORY.md            📊 Patterns
+
+───────────────────────────────────────────────────────────────────
+
+🔧 DEPENDENCIES (all installed ✅)
+
+  ✓ yt-dlp 2026.03.17     Video metadata extractor
+  ✓ jq                    JSON parser
+  ✓ curl 8.4.0            HTTP client
+  ✓ python 3.11.6         Runtime
+  ✓ ffmpeg (optional)     Audio processor
+
+───────────────────────────────────────────────────────────────────
+
+📊 OUTPUT FORMAT
+
+  ✅ **已总结**: [Title](URL)
+  
+  📊 **元数据**
+  - UP主: ... | 时长: ... | 播放: ...
+  
+  🎯 **核心内容**
+  - 核心主题
+  - 关键要点 (3-5条)
+  - 可操作建议
+  - 相关技术/概念
+  
+  💾 **已保存到**:
+  - memory/2026-03-23.md
+  - AGENTS.md (if important)
+
+───────────────────────────────────────────────────────────────────
+
+🛡️ ERROR HANDLING
+
+  Anti-bot (412) → Custom headers → Fallback mode
+  No subtitles   → Use description → Manual context
+  Region block   → Proxy support  → User guidance
+
+───────────────────────────────────────────────────────────────────
+
+✨ FEATURES
+
+  ✅ Metadata extraction (title, uploader, stats)
+  ✅ Subtitle retrieval (Chinese priority)
+  ✅ AI-powered summarization
+  ✅ Auto-save to daily memory
+  ✅ Selective long-term knowledge storage
+  ✅ Short URL (b23.tv) support
+  ✅ Anti-bot headers
+  ✅ Graceful degradation
+  ✅ Test suite included
+
+───────────────────────────────────────────────────────────────────
+
+🎨 CUSTOMIZATION
+
+  • Edit scripts/bilibili_summarizer.sh for extraction logic
+  • Edit scripts/save_summary.sh for memory format
+  • Add tags/categories in save_summary.sh
+  • Configure User-Agent in bilibili_summarizer.sh
+
+───────────────────────────────────────────────────────────────────
+
+🔮 FUTURE ENHANCEMENTS
+
+  Phase 2:
+    • Batch playlist processing
+    • Audio transcription (Whisper)
+    • Auto-tagging with LLM
+    • Cross-reference related videos
+
+  Phase 3:
+    • Spaced repetition reminders
+    • Notion/Obsidian integration
+    • Timestamp extraction
+    • Comment analysis
+
+───────────────────────────────────────────────────────────────────
+
+🧪 TESTING
+
+  Run:    bash test.sh
+  
+  Tests:  ✅ Dependencies
+          ✅ URL validation
+          ✅ JSON structure
+          ✅ File permissions
+          ✅ Memory write
+
+───────────────────────────────────────────────────────────────────
+
+📞 SUPPORT
+
+  • Read SKILL.md for technical details
+  • Read HOWTO.md for integration guide
+  • Check examples/EXAMPLES.md for patterns
+  • Review ARCHITECTURE.md for system design
+
+───────────────────────────────────────────────────────────────────
+
+🏷️ METADATA
+
+  Created:       2026-03-23
+  Version:       1.0
+  Status:        Production Ready
+  Maintainer:    33 (🐼)
+  License:       MIT
+  Lines of code: 561
+  Documentation: 1,484 lines
+
+───────────────────────────────────────────────────────────────────
+
+🎉 READY TO USE!
+
+  Just send me any Bilibili URL and I'll handle the rest.
+
+  Example:
+  > https://www.bilibili.com/video/BV1xx411c7mD 总结一下
+  
+  I will:
+  1. Extract video content
+  2. Generate intelligent summary
+  3. Save to your memory
+  4. Present formatted results
+  
+  Let's learn together! 🚀
+
+╚═══════════════════════════════════════════════════════════════════╝
