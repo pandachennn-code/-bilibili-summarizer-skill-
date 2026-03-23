@@ -1,5 +1,5 @@
 #!/bin/bash
-# Bilibili Video Summarizer - Main Script
+# Bilibili Video Summarizer - Main Script with Full Fallback Support
 # Usage: ./bilibili_summarizer.sh <bilibili_url>
 
 set -euo pipefail
@@ -10,28 +10,37 @@ MEMORY_DIR="${WORKSPACE}/memory"
 TEMP_DIR="/tmp/bilibili_$(date +%s)"
 mkdir -p "$MEMORY_DIR" "$TEMP_DIR"
 
+# EdgeBrowser skill path (auto-detect)
+EDGEBROWSER_PATH="/usr/local/lib/.nvm/versions/node/v22.17.0/lib/node_modules/openclaw/skills/tencent/edgebrowser"
+
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 log_info() { echo -e "${GREEN}[INFO]${NC} $*"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $*"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
+log_debug() { echo -e "${BLUE}[DEBUG]${NC} $*"; }
 
 # Validate dependencies
 check_dependencies() {
   local missing=()
-  for cmd in yt-dlp jq curl; do
+  for cmd in jq curl python3; do
     if ! command -v "$cmd" &> /dev/null; then
       missing+=("$cmd")
     fi
   done
   
+  # yt-dlp is optional (will use fallback if missing)
+  if ! command -v yt-dlp &> /dev/null; then
+    log_warn "yt-dlp not found, will use fallback method"
+  fi
+  
   if [ ${#missing[@]} -gt 0 ]; then
-    log_error "Missing dependencies: ${missing[*]}"
-    log_info "Install with: pip install yt-dlp && apt-get install jq curl"
+    log_error "Missing required dependencies: ${missing[*]}"
     exit 1
   fi
 }
@@ -53,249 +62,323 @@ expand_url() {
   local url="$1"
   if echo "$url" | grep -q 'b23.tv'; then
     log_info "Expanding short URL..."
-    url=$(curl -sL -o /dev/null -w '%{url_effective}' "$url")
+    url=$(curl -sL -o /dev/null -w '%{url_effective}' "$url" 2>/dev/null || echo "$url")
     log_info "Expanded to: $url"
   fi
   echo "$url"
 }
 
-# Extract video metadata
-extract_metadata() {
+# Method 1: Extract with yt-dlp (primary)
+extract_with_ytdlp() {
   local url="$1"
-  log_info "Extracting video metadata..."
   
-  # Download metadata only (no video)
-  # Add user-agent and referer to bypass anti-bot measures
-  yt-dlp --skip-download \
+  if ! command -v yt-dlp &> /dev/null; then
+    log_debug "yt-dlp not available, skipping"
+    return 1
+  fi
+  
+  log_info "Method 1: Trying yt-dlp..."
+  
+  # Download metadata with anti-bot headers
+  if yt-dlp --skip-download \
          --write-info-json \
          --write-sub \
          --sub-lang zh-Hans,zh-CN,zh \
          --sub-format vtt \
-         --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" \
+         --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" \
          --referer "https://www.bilibili.com/" \
          --output "${TEMP_DIR}/video" \
-         "$url" 2>&1 | grep -v "WARNING" || true
-  
-  # Find the generated JSON file
-  local json_file=$(find "$TEMP_DIR" -name "*.info.json" | head -1)
-  
-  if [ ! -f "$json_file" ]; then
-    log_error "Failed to extract metadata (possible anti-bot block)"
-    log_warn "Trying alternative method..."
+         "$url" &>/dev/null; then
     
-    # Fallback: Create minimal metadata from URL
+    local json_file=$(find "$TEMP_DIR" -name "*.info.json" | head -1)
+    if [ -f "$json_file" ]; then
+      log_info "✓ yt-dlp extraction successful"
+      echo "$json_file"
+      return 0
+    fi
+  fi
+  
+  log_warn "✗ yt-dlp extraction failed"
+  return 1
+}
+
+# Method 2: Extract with EdgeBrowser (fallback)
+extract_with_edgebrowser() {
+  local url="$1"
+  
+  if [ ! -f "$EDGEBROWSER_PATH/scripts/tba_markdown.py" ]; then
+    log_debug "EdgeBrowser skill not found at $EDGEBROWSER_PATH"
+    return 1
+  fi
+  
+  log_info "Method 2: Trying EdgeBrowser skill..."
+  
+  # Call EdgeBrowser to fetch page content
+  local output=$(cd "$EDGEBROWSER_PATH" && python3 scripts/tba_markdown.py "$url" 2>&1)
+  
+  if echo "$output" | grep -q '"success": true'; then
+    log_info "✓ EdgeBrowser extraction successful"
+    
+    # Extract markdown content from JSON
+    local markdown=$(echo "$output" | jq -r '.result' 2>/dev/null || echo "")
+    
+    if [ -z "$markdown" ]; then
+      log_warn "✗ Failed to parse EdgeBrowser response"
+      return 1
+    fi
+    
+    # Parse title and description from markdown
+    local title=$(echo "$markdown" | grep -m1 "^#" | sed 's/^#* *//' | head -1)
+    local uploader=$(echo "$markdown" | grep -oP '(?<=space\.bilibili\.com/)\d+' | head -1)
+    local view_count=$(echo "$markdown" | grep -oP '\d+\.\d+万' | head -1 | sed 's/万/0000/' | sed 's/\.//')
+    
+    # Extract video BV id
     local video_id=$(echo "$url" | grep -oP 'BV[a-zA-Z0-9]+')
-    cat > "${TEMP_DIR}/video.info.json" <<EOF
+    
+    # Create metadata JSON
+    cat > "${TEMP_DIR}/edgebrowser.info.json" <<EOF
+{
+  "id": "$video_id",
+  "title": "$title",
+  "description": $(echo "$markdown" | head -500 | jq -Rs .),
+  "uploader": "UP${uploader:-Unknown}",
+  "duration": 0,
+  "view_count": ${view_count:-0},
+  "upload_date": "$(date +%Y%m%d)",
+  "webpage_url": "$url",
+  "extractor": "edgebrowser"
+}
+EOF
+    
+    echo "${TEMP_DIR}/edgebrowser.info.json"
+    return 0
+  fi
+  
+  log_warn "✗ EdgeBrowser extraction failed"
+  return 1
+}
+
+# Method 3: Minimal fallback (last resort)
+create_minimal_metadata() {
+  local url="$1"
+  log_info "Method 3: Creating minimal metadata..."
+  
+  local video_id=$(echo "$url" | grep -oP 'BV[a-zA-Z0-9]+')
+  
+  cat > "${TEMP_DIR}/minimal.info.json" <<EOF
 {
   "id": "$video_id",
   "title": "Bilibili Video $video_id",
-  "description": "Unable to extract full metadata due to access restrictions. Please provide video description manually or try again later.",
+  "description": "Unable to extract full metadata. Please manually provide video description or try again later. URL: $url",
   "uploader": "Unknown",
   "duration": 0,
   "view_count": 0,
-  "upload_date": "$(date +%Y%m%d)"
+  "upload_date": "$(date +%Y%m%d)",
+  "webpage_url": "$url",
+  "extractor": "minimal_fallback"
 }
 EOF
-    json_file="${TEMP_DIR}/video.info.json"
-    log_warn "Using fallback metadata - summary will be limited"
+  
+  log_warn "Using minimal metadata - AI summary will be limited"
+  echo "${TEMP_DIR}/minimal.info.json"
+  return 0
+}
+
+# Extract video metadata with automatic fallback
+extract_metadata() {
+  local url="$1"
+  log_info "Starting metadata extraction with automatic fallback..."
+  
+  # Try methods in order: yt-dlp → EdgeBrowser → minimal
+  local json_file=""
+  
+  if json_file=$(extract_with_ytdlp "$url"); then
+    log_info "Using yt-dlp metadata"
+  elif json_file=$(extract_with_edgebrowser "$url"); then
+    log_info "Using EdgeBrowser metadata"
+  else
+    json_file=$(create_minimal_metadata "$url")
+    log_info "Using minimal fallback metadata"
   fi
   
   echo "$json_file"
 }
 
-# Parse metadata
-parse_metadata() {
-  local json_file="$1"
+# Extract subtitle content
+extract_subtitle() {
+  local temp_dir="$1"
   
-  VIDEO_ID=$(jq -r '.id // "unknown"' "$json_file")
-  TITLE=$(jq -r '.title // "Untitled"' "$json_file")
-  DESCRIPTION=$(jq -r '.description // ""' "$json_file")
-  UPLOADER=$(jq -r '.uploader // "Unknown"' "$json_file")
-  DURATION=$(jq -r '.duration // 0' "$json_file")
-  VIEW_COUNT=$(jq -r '.view_count // 0' "$json_file")
-  UPLOAD_DATE=$(jq -r '.upload_date // ""' "$json_file")
-  
-  log_info "Video: $TITLE"
-  log_info "Uploader: $UPLOADER"
-  log_info "Duration: ${DURATION}s | Views: $VIEW_COUNT"
-}
-
-# Extract transcript from subtitles
-extract_transcript() {
-  log_info "Looking for subtitles..."
-  
-  local subtitle_file=$(find "$TEMP_DIR" -name "*.vtt" -o -name "*.srt" | head -1)
+  # Find subtitle files
+  local subtitle_file=$(find "$temp_dir" -name "*.vtt" -o -name "*.srt" 2>/dev/null | head -1)
   
   if [ -f "$subtitle_file" ]; then
-    log_info "Subtitle found: $(basename "$subtitle_file")"
-    
+    log_info "Found subtitle file: $(basename "$subtitle_file")"
     # Convert VTT/SRT to plain text
-    sed -E '/^[0-9]+$/d; /^[0-9]{2}:[0-9]{2}.*-->.*$/d; /^WEBVTT/d; /^Kind:/d; /^Language:/d; /^$/d' \
-      "$subtitle_file" > "${TEMP_DIR}/transcript.txt"
-    
-    TRANSCRIPT=$(cat "${TEMP_DIR}/transcript.txt")
-    TRANSCRIPT_LENGTH=$(wc -w <<< "$TRANSCRIPT")
-    
-    log_info "Transcript extracted: $TRANSCRIPT_LENGTH words"
+    sed -E '/^[0-9]+$/d; /^[0-9]{2}:[0-9]{2}.*-->.*$/d; /^$/d; /^WEBVTT$/d' "$subtitle_file" > "${temp_dir}/transcript.txt"
+    echo "${temp_dir}/transcript.txt"
     return 0
   else
-    log_warn "No subtitles found, using description only"
-    echo "$DESCRIPTION" > "${TEMP_DIR}/transcript.txt"
-    TRANSCRIPT="$DESCRIPTION"
+    log_warn "No subtitle found"
     return 1
   fi
 }
 
-# Generate summary (to be called by AI)
+# Generate AI summary prompt
 generate_summary_prompt() {
-  cat > "${TEMP_DIR}/summary_prompt.txt" <<EOF
-请总结以下 Bilibili 视频内容:
+  local json_file="$1"
+  local transcript_file="${2:-}"
+  
+  local title=$(jq -r '.title // "Unknown"' "$json_file")
+  local description=$(jq -r '.description // "No description"' "$json_file" | head -c 2000)
+  local uploader=$(jq -r '.uploader // "Unknown"' "$json_file")
+  local duration=$(jq -r '.duration // 0' "$json_file")
+  local view_count=$(jq -r '.view_count // 0' "$json_file")
+  local url=$(jq -r '.webpage_url // "Unknown"' "$json_file")
+  
+  local transcript_content=""
+  if [ -n "$transcript_file" ] && [ -f "$transcript_file" ]; then
+    transcript_content=$(head -c 10000 "$transcript_file")
+  fi
+  
+  cat <<EOF
+请总结以下 Bilibili 视频的内容：
 
-**标题**: $TITLE
-**UP主**: $UPLOADER
-**时长**: ${DURATION}秒
-**播放量**: $VIEW_COUNT
+【视频信息】
+- 标题: $title
+- UP主: $uploader
+- 时长: $duration 秒
+- 播放量: $view_count
+- 链接: $url
 
-**描述**:
-$DESCRIPTION
+【视频描述】
+$description
 
-**字幕/转写内容**:
-$TRANSCRIPT
+${transcript_content:+【字幕内容】
+$transcript_content}
 
----
+请按以下格式生成结构化总结：
 
-请按以下格式输出总结:
+## 📌 核心主题
+（一句话概括视频的核心内容）
 
-### 📌 核心主题
-(一句话概括视频主题)
+## 🎯 关键要点
+（3-5个核心观点，每个用一句话说明）
 
-### 🎯 关键要点
-- 要点1
-- 要点2
-- 要点3
-(3-5个核心观点)
+## 💡 可操作建议
+（实用技巧或建议）
 
-### 💡 可操作建议
-(如果有实用建议或最佳实践,列出来)
+## 🏷️ 相关技术/概念
+（提到的技术名词、概念等）
 
-### 🏷️ 相关技术/概念
-(提到的技术栈、框架、术语等)
-
-### 🤔 个人评价
-(这个视频的价值如何?是否值得加入长期记忆?)
+请确保总结简洁、准确、有价值。
 EOF
-
-  echo "${TEMP_DIR}/summary_prompt.txt"
 }
 
-# Save to memory
+# Save summary to memory
 save_to_memory() {
-  local summary="$1"
+  local json_file="$1"
+  local summary="$2"
+  
   local today=$(date +%Y-%m-%d)
   local timestamp=$(date '+%Y-%m-%d %H:%M')
   local memory_file="${MEMORY_DIR}/${today}.md"
   
-  log_info "Saving to daily memory: $memory_file"
+  local title=$(jq -r '.title // "Unknown"' "$json_file")
+  local uploader=$(jq -r '.uploader // "Unknown"' "$json_file")
+  local url=$(jq -r '.webpage_url // "Unknown"' "$json_file")
+  local duration=$(jq -r '.duration // 0' "$json_file")
+  local view_count=$(jq -r '.view_count // 0' "$json_file")
+  
+  # Format duration (seconds to MM:SS)
+  local duration_fmt="Unknown"
+  if [ "$duration" != "0" ]; then
+    duration_fmt=$(printf "%d:%02d" $((duration/60)) $((duration%60)))
+  fi
   
   cat >> "$memory_file" <<EOF
 
-## 📺 Bilibili Learning: $TITLE
+## 📺 Bilibili Learning: $title
 
-- **链接**: $BILIBILI_URL
-- **UP主**: $UPLOADER
-- **时长**: ${DURATION}s ($(printf '%d:%02d' $((DURATION/60)) $((DURATION%60))))
-- **播放量**: $(printf "%'d" $VIEW_COUNT)
+- **链接**: $url
+- **UP主**: $uploader
+- **时长**: $duration_fmt | **播放量**: $view_count
 - **学习时间**: $timestamp
 
 $summary
 
 ---
 
-EOF
-
-  log_info "✅ Saved to $memory_file"
-}
-
-# Save to AGENTS.md (for significant learning)
-save_to_agents() {
-  local key_insights="$1"
-  local agents_file="${WORKSPACE}/AGENTS.md"
-  local timestamp=$(date '+%Y-%m-%d')
-  
-  log_info "Adding to AGENTS.md..."
-  
-  cat >> "$agents_file" <<EOF
-
-### 🎓 Learned from: $TITLE (Bilibili)
-
-**Source**: $BILIBILI_URL | **Date**: $timestamp | **UP主**: $UPLOADER
-
-$key_insights
-
----
+**标签**: #bilibili #learning #video-summary
 
 EOF
-
-  log_info "✅ Added to AGENTS.md"
+  
+  log_info "Summary saved to: $memory_file"
 }
 
-# Main execution
+# Main function
 main() {
-  if [ $# -eq 0 ]; then
+  local url="${1:-}"
+  
+  if [ -z "$url" ]; then
     log_error "Usage: $0 <bilibili_url>"
     exit 1
   fi
   
-  BILIBILI_URL="$1"
-  
   log_info "Starting Bilibili Summarizer..."
   
-  # Checks
+  # Step 1: Check dependencies
   check_dependencies
-  validate_url "$BILIBILI_URL"
-  BILIBILI_URL=$(expand_url "$BILIBILI_URL")
   
-  # Extract
-  JSON_FILE=$(extract_metadata "$BILIBILI_URL")
-  parse_metadata "$JSON_FILE"
-  extract_transcript || log_warn "Proceeding with description only"
+  # Step 2: Validate and expand URL
+  validate_url "$url"
+  BILIBILI_URL=$(expand_url "$url")
   
-  # Generate prompt for AI
-  SUMMARY_PROMPT=$(generate_summary_prompt)
+  # Step 3: Extract metadata (with automatic fallback)
+  METADATA_JSON=$(extract_metadata "$BILIBILI_URL")
   
-  log_info "✅ Extraction complete"
-  log_info "📝 Summary prompt saved to: $SUMMARY_PROMPT"
-  echo ""
-  echo "---"
-  echo ""
-  cat "$SUMMARY_PROMPT"
-  echo ""
-  echo "---"
-  echo ""
-  log_info "Next step: AI should read this prompt and generate summary"
-  log_info "Then call save_to_memory() and optionally save_to_agents()"
+  if [ ! -f "$METADATA_JSON" ]; then
+    log_error "Failed to extract any metadata"
+    exit 1
+  fi
   
-  # Output metadata for AI to use
-  cat > "${TEMP_DIR}/metadata.json" <<EOF
-{
-  "video_id": "$VIDEO_ID",
-  "title": "$TITLE",
-  "uploader": "$UPLOADER",
-  "duration": $DURATION,
-  "view_count": $VIEW_COUNT,
-  "url": "$BILIBILI_URL",
-  "description": $(echo "$DESCRIPTION" | jq -Rs .),
-  "transcript": $(echo "$TRANSCRIPT" | jq -Rs .),
-  "summary_prompt": "$SUMMARY_PROMPT",
-  "temp_dir": "$TEMP_DIR"
-}
+  # Step 4: Extract subtitle (optional)
+  TRANSCRIPT_FILE=""
+  if TRANSCRIPT_FILE=$(extract_subtitle "$TEMP_DIR"); then
+    log_info "Subtitle extracted successfully"
+  else
+    log_info "No subtitle available, will use description only"
+  fi
+  
+  # Step 5: Generate summary prompt
+  log_info "Generating AI summary prompt..."
+  PROMPT=$(generate_summary_prompt "$METADATA_JSON" "$TRANSCRIPT_FILE")
+  
+  # Output prompt for AI to process
+  cat <<EOF
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📋 AI SUMMARY PROMPT (请AI助手处理以下内容)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+$PROMPT
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📊 METADATA FILE: $METADATA_JSON
+📝 TRANSCRIPT FILE: ${TRANSCRIPT_FILE:-None}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+请AI助手：
+1. 阅读上述提示词
+2. 生成结构化总结
+3. 调用 save_summary.sh 保存到记忆系统
+
 EOF
   
-  echo "${TEMP_DIR}/metadata.json"
+  log_info "Extraction complete! Waiting for AI to generate summary..."
 }
 
-main "$@"
+# Cleanup on exit
+trap 'log_info "Cleaning up..."; rm -rf "$TEMP_DIR"' EXIT
 
-# Cleanup is optional - comment out to keep temp files for debugging
-# trap 'log_info "Cleaning up..."; rm -rf "$TEMP_DIR"' EXIT
-log_info "Temp files kept at: $TEMP_DIR (for debugging)"
+# Run main
+main "$@"
